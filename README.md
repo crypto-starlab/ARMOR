@@ -102,7 +102,7 @@ ARMOR
     ├── main.py                # Main entry point for system execution
     ├── options.py             # Hyperparameter and argument settings
     ├── supplementary_jobs.py  # Queue missing or incomplete supplementary experiments
-    ├── armor_filter_config.py # Shared MAD and population STD thresholds
+    ├── armor_filter_config.py # Shared MAD threshold
     ├── dataset.py             # Data loading and preprocessing
     ├── test.py                # Evaluation of global parameters and model performance
     ├── train.py               # Local training and shared attack execution
@@ -118,8 +118,7 @@ ARMOR
     │   └── utils.py           # Norm check and similarity check in the ciphertext domain
     │
     ├── Plaintext/             
-    │    ├── utils.py          # Defense methods (Krum, Multi-Krum, Cosine-defense, Vanilla ARMOR)
-    │    └── intersection.py   # Plaintext ARMOR with intersected MAD and STD filters
+    │    └── utils.py          # Defense methods (Krum, Multi-Krum, Cosine-defense, Vanilla ARMOR)
     │
     ├── run_armor_cifar10.sh   # Shell script to run FedAvg and ARMOR protocol on CIFAR10 dataset
     ├── run_armor_mnist.sh     # Shell script to run FedAvg and ARMOR protocol on mnist dataset
@@ -151,14 +150,13 @@ bash Armor/run_armor_cifar10.sh
 ---
 
 The dataset launch scripts run PoisonedFL with `--poisonedfl_scale 8`.
-ALIE remains available as an additional attack but is excluded from these scripts.
 
 ### Supplementary Experiments
 
 Run `Armor/supplementary_jobs.py` from the repository root to execute missing or
-incomplete supplementary experiments. The default queue contains 120 combinations:
-three datasets (`MNIST`, `FMNIST`, `CIFAR10`), five attacks (`alie`,
-`sign_flipping`, `label_flipping`, `minsum`, `minmax`), and eight methods (`armor`,
+incomplete supplementary experiments. The default queue contains 72 combinations:
+three datasets (`MNIST`, `FMNIST`, `CIFAR10`), three attacks (`MPAF`, `scaling`,
+`poisonedfl`), and eight methods (`armor`,
 `vanilla_armor`, `fedavg`, `trimmed_mean`, `cosine`, `multi_krum`, `krum`, `median`).
 Here, `armor` enables encrypted ARMOR; `vanilla_armor` runs plaintext ARMOR.
 
@@ -170,29 +168,31 @@ python Armor/supplementary_jobs.py --dry-run
 python Armor/supplementary_jobs.py --gpu 0
 
 # Run a selected subset
-python Armor/supplementary_jobs.py --datasets MNIST --attacks alie minmax \
+python Armor/supplementary_jobs.py --datasets MNIST --attacks MPAF scaling \
     --methods vanilla_armor fedavg --gpu 0
 
 # Rerun selected experiments, archiving existing logs
-python Armor/supplementary_jobs.py --datasets MNIST --attacks alie \
+python Armor/supplementary_jobs.py --datasets MNIST --attacks MPAF \
     --methods vanilla_armor --rerun --gpu 0
 ```
 
 Each experiment uses 50 clients, an attack ratio of 0.3, attack start time 50,
 200 global rounds, one local epoch, batch size 32, and seed 2023. Accuracy logs
-are saved under `Armor/accuracy_logs/SupplyMentary/<DATASET>/`. Full-length logs
+are saved under `Armor/accuracy_logs/<DATASET>/`. Full-length logs
 are skipped by default; incomplete experiments restart from the beginning, with
 previous logs moved to the dataset's `archive/` directory.
 
 ## Key Arguments
 
+Plaintext and encrypted ARMOR use the modified Z-score based on MAD with a
+threshold of 3.5 for both client update norms and similarities.
+
 | Argument | Description |
 |----------|------------|
 | `--dataset` | `MNIST`, `FMNIST`, `CIFAR10` |
 | `--attack_ratio` | Proportion of malicious clients among all clients |
-| `--attack` | attack type (MPAF, scaling, poisonedfl; additional attacks supported) |
+| `--attack` | `MPAF`, `scaling`, `poisonedfl`, or `No_Attack` |
 | `--method` | defense method(fedavg, armor) |
-| `--armor_filter` | `default` (default) or `intersection`; the latter requires plaintext `--method armor` and combines MAD 3.5 and population STD 1.779 filters |
 | `--cipher` | use homomorphic encryption |
 ---
 
@@ -201,14 +201,6 @@ previous logs moved to the dataset's `archive/` directory.
 - **PoisonedFL**: Malicious clients maintain a consistent attack direction across rounds to accumulate model drift, adapting the attack magnitude based on observed global model changes.
 - **MPAF**: Malicious clients construct amplified updates using a randomly generated model to disrupt global model convergence.
 - **Scaling**: Malicious clients amplify their local updates to dominate aggregation.
-
-## Additional Attacks
-
-- **ALIE**: Malicious clients use the mean and standard deviation of reference updates to craft small statistical deviations that evade robust aggregation.
-- **Min-Sum**: Malicious clients shift updates away from the reference mean while constraining the sum of squared distances to reference updates.
-- **Min-Max**: Malicious clients shift updates away from the reference mean while constraining the maximum squared distance to reference updates.
-- **Sign flipping**: Malicious clients reverse the signs of their local updates to oppose the learning direction.
-- **Label flipping**: Malicious clients train on deliberately incorrect labels to corrupt their local updates.
 
 ## Four-process Execution over LAN/WAN
 
@@ -238,7 +230,3 @@ Existing copyright, licence, and modification notices must be retained when redi
 - **PoisonedFL**: Yueqi Xie, Minghong Fang, and Neil Zhenqiang Gong. [Model Poisoning Attacks to Federated Learning via Multi-Round Consistency](https://openaccess.thecvf.com/content/CVPR2025/papers/Xie_Model_Poisoning_Attacks_to_Federated_Learning_via_Multi-Round_Consistency_CVPR_2025_paper.pdf). CVPR, 2025.
 - **MPAF**: Xiaoyu Cao and Neil Zhenqiang Gong. [MPAF: Model Poisoning Attacks to Federated Learning Based on Fake Clients](https://openaccess.thecvf.com/content/CVPR2022W/FedVision/papers/Cao_MPAF_Model_Poisoning_Attacks_to_Federated_Learning_Based_on_Fake_CVPRW_2022_paper.pdf). CVPR Workshops, 2022.
 - **Scaling (related work on update amplification)**: Eugene Bagdasaryan, Andreas Veit, Yiqing Hua, Deborah Estrin, and Vitaly Shmatikov. [How To Backdoor Federated Learning](https://proceedings.mlr.press/v108/bagdasaryan20a.html). AISTATS, 2020. The scaling baseline here only amplifies local updates; it does not implement the paper's full backdoor attack.
-- **ALIE**: Gilad Baruch, Moran Baruch, and Yoav Goldberg. [A Little Is Enough: Circumventing Defenses For Distributed Learning](https://papers.nips.cc/paper_files/paper/2019/hash/ec1c59141046cd1866bbbcdfb6ae31d4-Abstract.html). NeurIPS, 2019.
-- **Min-Sum / Min-Max**: Virat Shejwalkar and Amir Houmansadr. [Manipulating the Byzantine: Optimizing Model Poisoning Attacks and Defenses for Federated Learning](https://people.cs.umass.edu/~amir/papers/NDSS21-model-poisoning.pdf). NDSS, 2021.
-- **Sign flipping / Label flipping (baseline descriptions, Appendix D.1)**: Sadegh Farhadkhani, Rachid Guerraoui, Nirupam Gupta, Rafael Pinot, and John Stephan. [Byzantine Machine Learning Made Easy By Resilient Averaging of Momentums](https://proceedings.mlr.press/v162/farhadkhani22a.html). ICML, 2022.
-- **Label flipping (federated data poisoning)**: Vale Tolpegin, Stacey Truex, Mehmet Emre Gursoy, and Ling Liu. [Data Poisoning Attacks Against Federated Learning Systems](https://arxiv.org/abs/2007.08432). ESORICS, 2020.
