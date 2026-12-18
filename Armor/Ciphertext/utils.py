@@ -1,12 +1,11 @@
 import pyPhantom as phantom
 import math
-import numpy as np
 import torch
 from Ciphertext.encrypt_decrypt import encrypt
-from Plaintext.intersection import filter_sets
-from armor_filter_config import STD_THRESHOLD
+from armor_mad import mad_filter
+from armor_filter_config import MAD_THRESHOLD
 import time
-eps_norm = 1e-05
+eps_norm = 0.01
 eps_sim = 1e-08
 
 def global_update_linear(global_update, args):
@@ -66,34 +65,26 @@ def multiply_with_rot_and_sum_ciphertexts(context, ciphertext_list1, step, modul
     res = phantom.armor_to_ntt(context, res)
     return res
 
-def norm_check(context, scale, ciphertext, sk1, sk1_remain, sk2, sk2_remain, step, is_norm, is_version2, norm_protocol='armor'):
+def norm_check(context, scale, ciphertext, sk1, sk1_remain, sk2, sk2_remain, step, is_norm, is_version2, norm_protocol='armor', shares=None):
     partial1 = sk1.armor_individual_decrypt(context, ciphertext, sk1_remain, step)
     partial2 = sk2.armor_individual_decrypt_last(context, ciphertext, sk2_remain, step)
     s1_generate_partial_constant = phantom.armor_extract_partial_constant(context, partial1, is_norm, is_version2)
     s2_generate_partial_constant = phantom.armor_extract_partial_constant(context, partial2, is_norm, is_version2)
+    if shares is not None:
+        shares.append((s1_generate_partial_constant, s2_generate_partial_constant))
     partialNormBits = phantom.getPartialBits(s2_generate_partial_constant)
     return (phantom.armor_decode_constant(context, s1_generate_partial_constant, s2_generate_partial_constant, scale, 1.0), partialNormBits)
 
-def similarity_check(context, scale, scalar, ciphertext, sk1, sk2, is_similarity, is_norm, is_version2):
+def similarity_check(context, scale, scalar, ciphertext, sk1, sk2, is_similarity, is_norm, is_version2, shares=None):
     partial = []
     partial1 = sk1.armor_individual_decrypt(context, ciphertext, is_similarity)
     partial2 = sk2.armor_individual_decrypt_last(context, ciphertext, is_similarity)
     s1_generate_partial_constant = phantom.armor_extract_partial_constant(context, partial1, is_norm, is_version2)
     s2_generate_partial_constant = phantom.armor_extract_partial_constant(context, partial2, is_norm, is_version2)
+    if shares is not None:
+        shares.append((s1_generate_partial_constant, s2_generate_partial_constant))
     partialSimilairtyBits = phantom.getPartialBits(s2_generate_partial_constant)
     return (phantom.armor_decode_constant(context, s1_generate_partial_constant, s2_generate_partial_constant, scale, scalar), partialSimilairtyBits)
-
-def norm_check_using_modified_z_score(norm_lists, z_thresh=STD_THRESHOLD):
-    values = np.asarray(norm_lists, dtype=np.float64)
-    mad_ids, std_ids = filter_sets(values, std_threshold=z_thresh)
-    return sorted(mad_ids & std_ids), np.median(values)
-
-
-def similarity_check_using_modified_z_score(client_wise_similarity, first_remain, z_thresh=STD_THRESHOLD):
-    values = np.asarray(client_wise_similarity, dtype=np.float64)
-    mad_ids, std_ids = filter_sets(values, similarity=True, std_threshold=z_thresh)
-    survivors = sorted(set(first_remain) & mad_ids & std_ids)
-    return survivors, torch.tensor(np.sort(values)[(len(values) - 1) // 2])
 
 def Norm_ciphertexts(context, args, ciphertexts, step, modulus_len, inverse_ciphertexts=None):
     start_norm_he = time.time()
@@ -112,7 +103,7 @@ def decrypt_norm_ciphertexts(context, args, scale, client_wise_norm_ciphertexts,
     partialBits = 0
     for id in range(0, args.num_clients):
         client_norm_ciphertext = client_wise_norm_ciphertexts[id]
-        norm_squared, bits = norm_check(context, scale, client_norm_ciphertext, sk1, sk1_remain, sk2, sk2_remain, step, True, is_version2, norm_protocol=getattr(args, 'norm_protocol', 'armor'))
+        norm_squared, bits = norm_check(context, scale, client_norm_ciphertext, sk1, sk1_remain, sk2, sk2_remain, step, True, is_version2, norm_protocol=getattr(args, 'norm_protocol', 'armor'), shares=getattr(args, 'norm_shares', None))
         partialBits += bits
         client_norm = math.pow(norm_squared + eps_norm, 0.5)
         client_wise_norm.append(client_norm)
@@ -135,7 +126,7 @@ def client_wise_norm_phase(context, args, scale, ciphertexts, modulus_len, step,
 
 def Norm_Phase(context, args, scale, ciphertexts, modulus_len, step, sk1, sk1_remain, sk2, sk2_remain, is_version2, log_path, inverse_ciphertexts=None):
     client_wise_norm, t_norm_he, t_norm_dec = client_wise_norm_phase(context, args, scale, ciphertexts, modulus_len, step, sk1, sk1_remain, sk2, sk2_remain, is_version2, log_path, inverse_ciphertexts=inverse_ciphertexts)
-    first_idxs, median = norm_check_using_modified_z_score(client_wise_norm, STD_THRESHOLD)
+    first_idxs, median = mad_filter(client_wise_norm)
     return (client_wise_norm, median, first_idxs, t_norm_he, t_norm_dec)
 
 def Similarity_ciphertexts(context, args, ciphertexts, global_update_plaintexts, modulus_len):
@@ -157,10 +148,14 @@ def decrypt_similarity_ciphertexts(context, args, scale, client_wise_similarity_
         client_norm = client_wise_norm[id]
         client_similarity_ciphertext = client_wise_similarity_ciphertexts[id]
         denominator = client_norm + eps_sim
-        client_similarity, bits = similarity_check(context, scale, denominator, client_similarity_ciphertext, sk1, sk2, True, False, is_version2)
+        client_similarity, bits = similarity_check(context, scale, denominator, client_similarity_ciphertext, sk1, sk2, True, False, is_version2, shares=getattr(args, 'sim_shares', None))
         partialBits += bits
         client_wise_similarity.append(client_similarity)
+        if hasattr(args, "sim_values"):
+            args.sim_values.append(client_similarity)
     t_sim_dec = time.time() - start_sim_dec
+    with open(log_path, 'a') as log:
+        log.write(f'Ss -> Sa partial similarity : {partialBits / (8 * 1024.0 * 1024.0)}MB\n')
     return (client_wise_similarity, t_sim_dec)
 
 def client_wise_similarity_phase(context, args, scale, ciphertexts, global_update_plaintexts, modulus_len, step, sk1, sk2, client_wise_norm, is_version2, log_path):
@@ -171,7 +166,7 @@ def client_wise_similarity_phase(context, args, scale, ciphertexts, global_updat
 
 def Similarity_Phase(context, args, scale, ciphertexts, global_update_plaintexts, modulus_len, step, sk1, sk2, client_wise_norm, is_version2, first_idxs, log_path):
     client_wise_similarity, t_sim_he, t_sim_dec = client_wise_similarity_phase(context, args, scale, ciphertexts, global_update_plaintexts, modulus_len, step, sk1, sk2, client_wise_norm, is_version2, log_path)
-    last_survivor, median = similarity_check_using_modified_z_score(client_wise_similarity, first_idxs, STD_THRESHOLD)
+    last_survivor, median = mad_filter(client_wise_similarity, first_idxs, lower_median=True)
     with open(log_path, 'a') as log:
-        log.write(f'[Intersection] MAD=3.5 STD={STD_THRESHOLD:.10g} norm_ids={first_idxs} final_ids={last_survivor}\n')
+        log.write(f'[MAD] threshold={MAD_THRESHOLD:g} norm_ids={first_idxs} final_ids={last_survivor}\n')
     return (last_survivor, median, t_sim_he, t_sim_dec)
