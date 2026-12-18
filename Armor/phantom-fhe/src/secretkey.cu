@@ -1347,6 +1347,14 @@ void PhantomSecretKey::armor_decrypt(const PhantomContext &context, const Phanto
     res.scale_ = cipher.scale_;
     res.chain_index_ = cipher.chain_index();
 }
+// Use the original chain, since aggregation has already rescaled the ciphertext.
+int armor_aggregation_bits(const PhantomContext& context) {
+    const auto& q = context.get_context_data(0).parms().coeff_modulus();
+    if (q.size() == 4 && q[1].bit_count() == 53) return 49; // CIFAR10, FMNIST
+    if (q.size() == 3 && q[1].bit_count() == 58) return 45; // MNIST
+    return 40;
+}
+
 void PhantomSecretKey::armor_individual_decrypt(const PhantomContext& context, const PhantomCiphertext& encrypted, 
                                                 PhantomCiphertext& destination, bool is_similarity, const cudaStream_t& stream){
 
@@ -1384,7 +1392,7 @@ void PhantomSecretKey::armor_individual_decrypt(const PhantomContext& context, c
    
     uint64_t seed = std::chrono::high_resolution_clock::now().time_since_epoch().count();
     double mean = 0.0;
-    double noise_stddev = (pow(2.0, 40));
+    double noise_stddev = pow(2.0, armor_aggregation_bits(context));
 
     karney_dgs_kernel<<<gridDimGlb, blockDimGlb, 0, stream>>>(error.get(), poly_degree, mean, noise_stddev, seed);
 
@@ -1453,7 +1461,7 @@ void PhantomSecretKey::armor_individual_decrypt_last(const PhantomContext& conte
    
     uint64_t seed = std::chrono::high_resolution_clock::now().time_since_epoch().count();
     double mean = 0.0;
-    double noise_stddev = (pow(2.0, 40));
+    double noise_stddev = pow(2.0, armor_aggregation_bits(context));
     
     karney_dgs_kernel<<<gridDimGlb, blockDimGlb, 0, stream>>>(error.get(), poly_degree, mean, noise_stddev, seed);
 
