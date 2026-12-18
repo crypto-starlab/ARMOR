@@ -16,8 +16,8 @@ import gc
 from Plaintext import utils as plain_utils
 from Attacks.poisonedfl import PoisonedFL
 from supplementary_jobs import experiment_output
-from log_paths import accuracy_log_path
-from Plaintext.intersection import intersection_armor
+from log_paths import ACCURACY_ROOT, accuracy_log_path
+from armor_filter_config import MAD_THRESHOLD
 _he_import_error = None
 try:
     _native_dir = Path(__file__).resolve().parent / 'phantom-fhe' / 'build' / 'lib'
@@ -100,7 +100,7 @@ def run_experiment(args):
             f.write(f'Experiment Setup - Dataset: {args.dataset} | Method: {args.method} | Attack: {args.attack} | Ratio: {args.attack_ratio} | Ring Dim: {args.ringdim}\n')
             f.write('=' * 60 + '\n')
     else:
-        print(f'[CONFIG] dataset={args.dataset}, method={args.method}, attack={args.attack}, attack_ratio={args.attack_ratio}')
+        print(f'[CONFIG] dataset={args.dataset}, method={args.method}, attack={args.attack}, attack_ratio={args.attack_ratio}, topk_ratio={args.topk_ratio}')
         log_method = 'vanilla_armor' if args.method == 'armor' else args.method
         args.log_path = getattr(args, 'log_path', None) or f'./{args.dataset}_{log_method}_{args.attack}_{args.attack_ratio}_log.txt'
     for iter in range(args.global_ep):
@@ -108,6 +108,9 @@ def run_experiment(args):
         selected_clients = max(int(args.num_clients), 1)
         idxs_users = random.sample(range(args.num_clients), selected_clients)
         update_list, t_train = train.update_clients(idxs_users=idxs_users, dataset_train=dataset_train, dict_users=dict_users, args=args, iter=iter, malicious_idxs=malicious_idxs, net_glob=net_glob, global_update=global_update)
+        if args.topk_ratio < 1:
+            for update in update_list:
+                plain_utils.sparsify_update(update, args.topk_ratio)
         ciphertexts = []
         inverse_ciphertexts = None
         global_update_plaintexts = None
@@ -141,13 +144,15 @@ def run_experiment(args):
                 with open(args.log_path, 'a') as f:
                     f.write('======================================================================\n\n')
                 aggregate_len = len(final_survivors)
-                encrypted_global_update, t_agg_he = aggregation.aggregation_sum_last_survivor(context, ciphertexts, final_survivors)
-            with open(args.log_path, 'a') as f:
-                f.write('=====================aggregation communication Bits==========================\n')
-            aggregate_update, t_agg_dec = decrypt.decrypt_global_update(context, encoder, encrypted_global_update, sk1, sk2, aggregate_len, args.log_path)
-            with open(args.log_path, 'a') as f:
-                f.write('=============================================================================\n\n')
-            global_update = decrypt.update_global_model(net_glob, aggregate_update, orig_len, args)
+                if aggregate_len:
+                    encrypted_global_update, t_agg_he = aggregation.aggregation_sum_last_survivor(context, ciphertexts, final_survivors)
+            if aggregate_len:
+                with open(args.log_path, 'a') as f:
+                    f.write('=====================aggregation communication Bits==========================\n')
+                aggregate_update, t_agg_dec = decrypt.decrypt_global_update(context, encoder, encrypted_global_update, sk1, sk2, aggregate_len, args.log_path)
+                with open(args.log_path, 'a') as f:
+                    f.write('=============================================================================\n\n')
+                global_update = decrypt.update_global_model(net_glob, aggregate_update, orig_len, args)
         else:
             t_enc = 0.0
             c = max(int(args.attack_ratio * args.num_clients), 1)
@@ -199,19 +204,25 @@ def run_experiment(args):
         if args.cipher:
             del ciphertexts
             del inverse_ciphertexts
-            del encrypted_global_update
+            if aggregate_len:
+                del encrypted_global_update
             if global_update_plaintexts is not None:
                 del global_update_plaintexts
-        del aggregate_update
+        if not args.cipher or aggregate_len:
+            del aggregate_update
         gc.collect()
         torch.cuda.empty_cache()
 def main(argv=None):
     args = options.args_parser(argv)
-    if args.armor_filter == 'intersection':
-        if args.method != 'armor' or args.cipher:
-            raise ValueError('Intersection option requires plaintext ARMOR')
-        plain_utils.Armor = intersection_armor
-        print('[CONFIG] MAD=3.5 AND population STD=1.779; norm AND similarity', flush=True)
+    if args.log_path is None:
+        dataset_name = args.dataset.upper()
+        method = 'vanilla_armor' if args.method == 'armor' and not args.cipher else args.method
+        filename = accuracy_log_path(dataset_name, method, args.attack, args.attack_ratio).name
+        if args.topk_ratio < 1:
+            filename = filename.removesuffix('_log.txt') + f'_topk{args.topk_ratio * 100:g}_log.txt'
+        args.log_path = str(ACCURACY_ROOT / dataset_name / filename)
+    if args.method == 'armor':
+        print(f'[CONFIG] MAD={MAD_THRESHOLD:g}; norm AND similarity', flush=True)
     with experiment_output(args) as log_file:
         if log_file is not None:
             run_experiment(args)

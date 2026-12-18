@@ -2,7 +2,23 @@ import copy
 import random
 import torch
 import numpy as np
-from armor_filter_config import STD_THRESHOLD
+from armor_mad import mad_filter
+
+
+@torch.no_grad()
+def sparsify_update(update, ratio):
+    floating = [value for value in update.values() if value.is_floating_point()]
+    vector = torch.cat([value.reshape(-1) for value in floating])
+    count = max(1, int(vector.numel() * ratio))
+    indices = vector.abs().topk(count, sorted=False).indices
+    sparse = torch.zeros_like(vector)
+    sparse[indices] = vector[indices]
+    offset = 0
+    for key, value in update.items():
+        if value.is_floating_point():
+            end = offset + value.numel()
+            update[key] = sparse[offset:end].view_as(value).to(value.dtype)
+            offset = end
 
 
 def _defense_inputs(updates):
@@ -274,51 +290,6 @@ def cosine_defense(update_locals, global_update, args):
 
 
 
-def norm_check_using_modified_z_score(norm_lists, z_thresh=STD_THRESHOLD):
-    norms = np.array([x for x in norm_lists], dtype=np.float64)
-    median = np.median(norms)
-    std = np.std(norms, ddof=0)
-
-    if std == 0:
-        print("STD == 0 (all values are identical)")
-        return 0
-
-    robust_z_scores = np.abs(norms - median) / std
-
-    passed_idx = []
-
-    for i in range(0, len(robust_z_scores)):
-        z = robust_z_scores[i]
-        if z <= z_thresh:
-            passed_idx.append(i)
-            
-    return passed_idx
-
-
-def similarity_check_using_modified_z_score(client_wise_similarity, first_remain, z_thresh=STD_THRESHOLD):
-    similaritys = torch.tensor([x for x in client_wise_similarity], dtype=torch.float64)
-    median = torch.median(similaritys)
-    std = torch.std(similaritys, unbiased=False)
-
-    if std.item() == 0:
-        print("STD == 0 (all values are identical)")
-        return 0
-
-    robust_z_scores = torch.abs(similaritys - median) / std
-    
-    passed_idxs = []
-
-    for i in range(len(robust_z_scores)):
-        z = robust_z_scores[i]
-        if z.item() <= z_thresh:
-            passed_idxs.append(i)
-
-    final_idxs = [idx for idx in first_remain if idx in passed_idxs]
-    
-    return final_idxs
-
-
-
 def dividing_by_chunk(vector, args):
     padding = (-vector.numel()) % args.ringdim
     if padding:
@@ -331,45 +302,27 @@ def Armor(update_locals, global_update, args, client_ids=None, malicious_idxs=No
     vectors = flatten_vectors(update_locals, args)
     norms = [torch.norm(vector, p=2).item() for vector in vectors]
 
-    norm_median = float(np.median(norms))
-
-    passed_norm_idxs = norm_check_using_modified_z_score(norms)
-
-    if isinstance(passed_norm_idxs, int) and passed_norm_idxs == 0:
-        passed_norm_idxs = list(range(len(update_locals)))
-
-
-    similarities = []
-
-    for subvec in vectors:
-        sim = torch.cosine_similarity(global_update_vector, subvec, dim=0)
-        similarities.append(sim.item())
-
+    passed_norm_idxs, norm_median = mad_filter(norms)
+    similarities = [torch.cosine_similarity(global_update_vector, vector, dim=0).item()
+                    for vector in vectors]
+    survivors, _ = mad_filter(similarities, passed_norm_idxs, lower_median=True)
     similarity_median = float(np.median(similarities))
 
     log_path = getattr(args, 'log_path', None)
-    if log_path and round_idx is not None and round_idx >= 50:
-        logged_client_ids = client_ids if client_ids is not None else range(len(norms))
-        with open(log_path, 'a') as f:
-            f.write(f"[Armor] Round {round_idx + 1} client norms and similarities (full vectors)\n")
-            f.write(f"Norm median (all clients): {norm_median:.10g}\n")
-            f.write(f"Similarity median (all clients): {similarity_median:.10g}\n")
-            for client_id, norm, similarity in zip(logged_client_ids, norms, similarities):
-                f.write(f"Client {client_id}: norm={norm:.10g}, similarity={similarity:.10g}\n")
+    if log_path:
+        ids = client_ids if client_ids is not None else range(len(vectors))
+        with open(log_path, 'a') as log:
+            logged_round = None if round_idx is None else round_idx + 1
+            log.write(f'[MAD] round={logged_round} survivors={[int(ids[i]) for i in survivors]}\n')
+            if round_idx is not None and round_idx >= 50:
+                log.write(f'[Armor] Round {round_idx + 1} client norms and similarities (full vectors)\n')
+                log.write(f'Norm median (all clients): {norm_median:.10g}\n')
+                log.write(f'Similarity median (all clients): {similarity_median:.10g}\n')
+                for client_id, norm, similarity in zip(ids, norms, similarities):
+                    log.write(f'Client {client_id}: norm={norm:.10g}, similarity={similarity:.10g}\n')
 
-    final_passed_idxs = similarity_check_using_modified_z_score(client_wise_similarity=similarities, first_remain=passed_norm_idxs)
-
-    if isinstance(final_passed_idxs, int) and final_passed_idxs == 0:
-        final_passed_idxs = passed_norm_idxs
-
-    if not final_passed_idxs:
-        print(
-            "[Armor Defense] Warning: No survivors left. "
-            "Falling back to FedAvg with all clients."
-        )
-        aggregated_update, _, _ = FedAvg(update_locals)
+    if survivors:
+        aggregated_update, _, _ = FedAvg([update_locals[index] for index in survivors])
     else:
-        benign_updates = [update_locals[idx] for idx in final_passed_idxs]
-        aggregated_update, _, _ = FedAvg(benign_updates)
-
+        aggregated_update = {key: torch.zeros_like(value) for key, value in update_locals[0].items()}
     return aggregated_update, norm_median, similarity_median
