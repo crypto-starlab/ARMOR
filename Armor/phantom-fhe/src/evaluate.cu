@@ -1174,26 +1174,11 @@ Returns (f, e1, e2) such that
 
         destination.resize(context, encrypted1.chain_index(), dest_size, s);
         uint64_t gridDimGlb = poly_degree * coeff_mod_size / blockDimGlb.x;
-        /*
-        cudaEvent_t start, stop;
-        float kernelTime;
-        cudaEventCreate(&start);
-        cudaEventCreate(&stop);
-
-        cudaEventRecord(start, s);
-        */
+       
         armor_tensor_prod_2x2_rns_poly<<<gridDimGlb, blockDimGlb, 0, s>>>(
                     encrypted1.data(), encrypted2.data(), base_rns, destination.data(), poly_degree, coeff_mod_size);
         
-        /*
-        cudaEventRecord(stop, s);
-        cudaEventSynchronize(stop);
-        cudaEventElapsedTime(&kernelTime, start, stop);
-        std::cout << "Phoenix norm kernel time: " << kernelTime << " ms" << std::endl;
-        
-        cudaEventDestroy(start);
-        cudaEventDestroy(stop);
-        */
+       
         destination.set_scale(static_cast<long double>(encrypted1.scale()) * static_cast<long double>(encrypted2.scale()));
     }
 // encrypted1 = encrypted1 * encrypted2
@@ -1795,16 +1780,17 @@ Returns (f, e1, e2) such that
         uint64_t seed = std::chrono::high_resolution_clock::now().time_since_epoch().count();
         double mean, noise_stddev;
         mean = 0.0;
-        auto error = make_cuda_auto_ptr<int64_t>(num_sample, s);
-        
         if(!is_version2){
             if(is_norm){
-                noise_stddev = pow(2.0, 52);
-                karney_dgs_kernel<<<1, 1, 0, s>>>(error.get(), 1, mean, noise_stddev, seed);
-                rns_tool.base_Ql().decompose_and_sum_rns(res.get(), error.get(), encrypted_size * coeff_mod_size, num_sample, s);
+                auto error = make_cuda_auto_ptr<__int128_t>(num_sample, s);
+        
+                noise_stddev = pow(2.0, 65.5);
+                karney_dgs_large_bit_kernel<<<1, 1, 0, s>>>(error.get(), 1, mean, noise_stddev, seed);
+                rns_tool.base_Ql().decompose_and_sum_rns_128(res.get(), error.get(), encrypted_size * coeff_mod_size, num_sample, s);
             }
             else{
-                noise_stddev = pow(2.0, 46);
+                auto error = make_cuda_auto_ptr<int64_t>(num_sample, s);
+                noise_stddev = pow(2.0, 59.9);
                 karney_dgs_kernel<<<1, 1, 0, s>>>(error.get(), 1, mean, noise_stddev, seed);
                 rns_tool.base_Ql().decompose_and_sum_rns(res.get(), error.get(), encrypted_size * coeff_mod_size, num_sample, s);
                 
@@ -1813,16 +1799,17 @@ Returns (f, e1, e2) such that
         else{
             if(is_norm) {
                 
-            noise_stddev = pow(2.0, 70);
+            noise_stddev = pow(2.0, 83.5);
                 
             auto error = make_cuda_auto_ptr<__int128_t>(num_sample, s);
             karney_dgs_large_bit_kernel<<<1, 1, 0, s>>>(error.get(), 1, mean, noise_stddev, seed);
             rns_tool.base_Ql().decompose_and_sum_rns_128(res.get(), error.get(), encrypted_size * coeff_mod_size, num_sample, s);
             }
             else {
-                noise_stddev = pow(2.0, 55);  
-                karney_dgs_kernel<<<1, 1, 0, s>>>(error.get(), 1, mean, noise_stddev, seed);
-                rns_tool.base_Ql().decompose_and_sum_rns(res.get(), error.get(), encrypted_size * coeff_mod_size, num_sample, s);
+                auto error = make_cuda_auto_ptr<__int128_t>(num_sample, s);
+                noise_stddev = pow(2.0, 68.7);  
+                karney_dgs_large_bit_kernel<<<1, 1, 0, s>>>(error.get(), 1, mean, noise_stddev, seed);
+                rns_tool.base_Ql().decompose_and_sum_rns_128(res.get(), error.get(), encrypted_size * coeff_mod_size, num_sample, s);
                        
             }
         }
